@@ -1,0 +1,6 @@
+{
+  "name": "SaafTrack",
+  "description": "Digital waste lifecycle intelligence platform for Karachi, Pakistan covering reporting, collection, transport, transfer, processing, and final disposal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

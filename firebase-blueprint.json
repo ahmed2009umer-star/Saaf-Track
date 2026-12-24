@@ -1,0 +1,253 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated SaafTrack user profile and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin", "public_user", "collector", "facility_operator"] },
+        "assignedFacilityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "district": { "type": "string", "maxLength": 64 },
+        "zone": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "WasteReport": {
+      "title": "WasteReport",
+      "description": "Public waste report using auto-generated Firestore doc ID, text location, optional GPS coordinates, and Step 5 admin triage/assignment metadata. No images or Base64 data stored.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["organic_waste", "plastic_waste", "paper_cardboard", "construction_waste", "electronic_waste", "mixed_waste", "other"] },
+        "description": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "district": { "type": "string", "enum": ["South", "East", "Central", "Korangi", "Malir", "West", "Keamari"] },
+        "area": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "locationDescription": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+        "longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+        "estimatedSize": { "type": "string", "enum": ["small", "medium", "large", "unknown"] },
+        "status": { "type": "string", "enum": ["submitted", "under_review", "verified", "rejected", "duplicate", "collection_assigned", "collected", "facility_received", "completed"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "assignedTaskId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedCollectorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedAt": { "type": "string", "format": "date-time" },
+        "collectionStartedAt": { "type": "string", "format": "date-time" },
+        "collectedAt": { "type": "string", "format": "date-time" },
+        "facilityReceivedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "category", "description", "district", "area", "locationDescription", "status", "createdAt", "updatedAt"]
+    },
+    "CollectionTask": {
+      "title": "CollectionTask",
+      "description": "Step 5 pickup task assigned atomically by an admin to an active collector for a verified waste report using deterministic ID TSK_<reportId>.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedCollectorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedCollectorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wasteCategory": { "type": "string", "enum": ["organic_waste", "plastic_waste", "paper_cardboard", "construction_waste", "electronic_waste", "mixed_waste", "other"] },
+        "description": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "district": { "type": "string", "enum": ["South", "East", "Central", "Korangi", "Malir", "West", "Keamari"] },
+        "area": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "locationDescription": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+        "longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+        "estimatedSize": { "type": "string", "enum": ["small", "medium", "large", "unknown"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "vehicleLabel": { "type": "string", "maxLength": 64 },
+        "targetFacilityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["collection_assigned", "in_progress", "collected", "in_transit", "facility_received", "completed", "cancelled"] },
+        "collectionStartedAt": { "type": "string", "format": "date-time" },
+        "collectedWeightKg": { "type": "number" },
+        "pickupNote": { "type": "string", "maxLength": 500 },
+        "collectedAt": { "type": "string", "format": "date-time" },
+        "pickupLatitude": { "type": "number", "minimum": -90, "maximum": 90 },
+        "pickupLongitude": { "type": "number", "minimum": -180, "maximum": 180 },
+        "transitStartedAt": { "type": "string", "format": "date-time" },
+        "receivedWeightKg": { "type": "number" },
+        "receiptId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityReceivedAt": { "type": "string", "format": "date-time" },
+        "processingRecordId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reportId", "assignedCollectorUid", "assignedCollectorName", "assignedBy", "wasteCategory", "description", "district", "area", "locationDescription", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "Facility": {
+      "title": "Facility",
+      "description": "Transfer station, sorting center, recycling plant, composting unit, or engineered disposal site.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["Transfer Station", "Sorting Center", "Recycling Facility", "Composting Plant", "Engineered Disposal Site"] },
+        "district": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "area": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "addressDescription": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "capacityKg": { "type": "number" },
+        "operatorUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operatorName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "type", "district", "area", "addressDescription", "capacityKg", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FacilityReceipt": {
+      "title": "FacilityReceipt",
+      "description": "Delivery receipt tracking waste received at a facility separately from collected weight using deterministic ID RCP_<taskId>.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "operatorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operatorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operatorName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["organic_waste", "plastic_waste", "paper_cardboard", "construction_waste", "electronic_waste", "mixed_waste", "other", "Organic", "Plastic", "Mixed Municipal", "Construction", "E-Waste", "Paper & Cardboard", "Hazardous"] },
+        "collectedWeightKg": { "type": "number" },
+        "receivedWeightKg": { "type": "number" },
+        "weightDifferenceKg": { "type": "number" },
+        "receiptNote": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Pending", "Received", "Rejected"] },
+        "receivedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "facilityId", "facilityName", "category", "collectedWeightKg", "status", "createdAt", "updatedAt"]
+    },
+    "ProcessingRecord": {
+      "title": "ProcessingRecord",
+      "description": "Sorting, recycling, composting, or final disposal weight record kept strictly separate from estimated/collected/received weights.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facilityName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "operatorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "processType": { "type": "string", "enum": ["Sorting", "Recycling", "Composting", "Final Disposal"] },
+        "category": { "type": "string", "enum": ["organic_waste", "plastic_waste", "paper_cardboard", "construction_waste", "electronic_waste", "mixed_waste", "other", "Organic", "Plastic", "Mixed Municipal", "Construction", "E-Waste", "Paper & Cardboard", "Hazardous"] },
+        "inputWeightKg": { "type": "number" },
+        "processedWeightKg": { "type": "number" },
+        "recycledWeightKg": { "type": "number" },
+        "compostedWeightKg": { "type": "number" },
+        "disposedWeightKg": { "type": "number" },
+        "processingNotes": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["In Progress", "Processed", "Rejected"] },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "facilityId", "facilityName", "operatorId", "processType", "category", "inputWeightKg", "processedWeightKg", "recycledWeightKg", "compostedWeightKg", "disposedWeightKg", "status", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Append-only operational audit record created by authenticated actors.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "actorRole": { "type": "string", "enum": ["admin", "public_user", "collector", "facility_operator"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "targetCollection": { "type": "string", "enum": ["users", "roleRequests", "wasteReports", "collectionTasks", "facilities", "facilityReceipts", "processingRecords"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "metadata": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorRole", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "RoleRequest": {
+      "title": "RoleRequest",
+      "description": "Access request submitted by a verified public_user applying for collector or facility_operator role. Admin role cannot be requested.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedRole": { "type": "string", "enum": ["collector", "facility_operator"] },
+        "applicantDetails": {
+          "type": "object",
+          "properties": {
+            "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+            "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+            "phone": { "type": "string", "minLength": 7, "maxLength": 32 },
+            "district": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "organization": { "type": "string", "minLength": 2, "maxLength": 120 },
+            "experience": { "type": "string", "minLength": 10, "maxLength": 1000 },
+            "preferredFacilityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+            "notes": { "type": "string", "maxLength": 500 }
+          },
+          "required": ["fullName", "email", "phone", "district", "organization", "experience"]
+        },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "assignedFacilityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "applicantUid", "requestedRole", "applicantDetails", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles containing PII (email) and RBAC role assignments. Read restricted to owner or admin."
+    },
+    "/wasteReports/{reportId}": {
+      "schema": { "$ref": "#/entities/WasteReport" },
+      "description": "Waste reports submitted by public users or admins. No image uploads or Base64 blobs."
+    },
+    "/collectionTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/CollectionTask" },
+      "description": "Assigned collection tasks linking verified waste reports to collectors."
+    },
+    "/facilities/{facilityId}": {
+      "schema": { "$ref": "#/entities/Facility" },
+      "description": "Registered waste facilities managed by admins and assigned facility operators."
+    },
+    "/facilityReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/FacilityReceipt" },
+      "description": "Inbound delivery confirmations recorded at transfer stations or processing facilities."
+    },
+    "/processingRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/ProcessingRecord" },
+      "description": "Sorting, recycling, composting, and final disposal output records in kilograms."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Append-only operational audit log. Readable by admins only; never mutable or deletable."
+    },
+    "/roleRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/RoleRequest" },
+      "description": "Access requests for collector or facility_operator roles. Created as pending by verified owners; reviewed exclusively by admins."
+    }
+  }
+}

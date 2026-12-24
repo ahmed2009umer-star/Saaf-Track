@@ -1,0 +1,1120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShortString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalId(data, field) {
+      return !(field in data) || isValidId(data[field]);
+    }
+
+    function isValidOptionalNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidWeight(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidCategory(cat) {
+      return cat in ['Organic', 'Plastic', 'Mixed Municipal', 'Construction', 'E-Waste', 'Paper & Cardboard', 'Hazardous'];
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'public_user', 'collector', 'facility_operator'];
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasAdminDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function userRole() {
+      return hasUserDoc() ? getUserData().role : '';
+    }
+
+    function isActiveUser() {
+      return !hasUserDoc() || getUserData().isActive == true;
+    }
+
+    function effectiveRole() {
+      return hasAdminDoc() ? 'admin' : userRole();
+    }
+
+    function isAdminRole() {
+      return hasAdminDoc() || userRole() == 'admin';
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        (hasAdminDoc() && (!hasUserDoc() || getUserData().isActive == true)) ||
+        (hasUserDoc() && getUserData().isActive == true && getUserData().role == 'admin')
+      );
+    }
+
+    function isActiveUserWithRole(roleName) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == roleName;
+    }
+
+    function isCollector() {
+      return isActiveUserWithRole('collector');
+    }
+
+    function isFacilityOperator() {
+      return isActiveUserWithRole('facility_operator');
+    }
+
+    function isAuthorizedFacilityOperatorFor(facilityId) {
+      return isValidId(facilityId) &&
+        exists(/databases/$(database)/documents/facilities/$(facilityId)) &&
+        get(/databases/$(database)/documents/facilities/$(facilityId)).data.isActive == true && (
+          (('operatorUserId' in get(/databases/$(database)/documents/facilities/$(facilityId)).data) &&
+            get(/databases/$(database)/documents/facilities/$(facilityId)).data.operatorUserId == request.auth.uid) ||
+          (('assignedFacilityId' in getUserData()) && getUserData().assignedFacilityId == facilityId)
+        );
+    }
+
+    function canOperatorReadReportTask(taskData) {
+      return ('targetFacilityId' in taskData) &&
+        isAuthorizedFacilityOperatorFor(taskData.targetFacilityId);
+    }
+
+    function canOperatorReceiveReport(reportId, taskBefore, taskAfter, receiptAfter) {
+      return taskBefore.status == 'in_transit' &&
+        ('targetFacilityId' in taskBefore) &&
+        isAuthorizedFacilityOperatorFor(taskBefore.targetFacilityId) &&
+        taskAfter.status == 'facility_received' &&
+        receiptAfter.reportId == reportId;
+    }
+
+    function canOperatorReceiveTask(taskId, receiptAfter, reportAfter) {
+      return receiptAfter.taskId == taskId &&
+        receiptAfter.receivedWeightKg == incoming().receivedWeightKg &&
+        reportAfter.status == 'facility_received' &&
+        reportAfter.facilityReceivedAt == request.time;
+    }
+
+    function matchesTaskAndReportForReceipt(receiptData, receiptId, taskBefore, taskAfter, reportBefore, reportAfter) {
+      return taskBefore.status == 'in_transit' &&
+        taskBefore.targetFacilityId == receiptData.facilityId &&
+        taskBefore.reportId == receiptData.reportId &&
+        taskBefore.collectedWeightKg == receiptData.collectedWeightKg &&
+        taskAfter.status == 'facility_received' &&
+        taskAfter.receivedWeightKg == receiptData.receivedWeightKg &&
+        taskAfter.receiptId == receiptId &&
+        reportBefore.status == 'collected' &&
+        reportAfter.status == 'facility_received';
+    }
+
+    function canOperatorCompleteReport(reportId, taskBefore, taskAfter, procAfter) {
+      return taskBefore.status == 'facility_received' &&
+        ('targetFacilityId' in taskBefore) &&
+        isAuthorizedFacilityOperatorFor(taskBefore.targetFacilityId) &&
+        taskAfter.status == 'completed' &&
+        procAfter.reportId == reportId &&
+        procAfter.status == 'Processed';
+    }
+
+    function canOperatorCompleteTask(taskId, receiptId, procAfter, reportAfter) {
+      return procAfter.taskId == taskId &&
+        procAfter.receiptId == receiptId &&
+        procAfter.status == 'Processed' &&
+        reportAfter.status == 'completed' &&
+        reportAfter.completedAt == request.time;
+    }
+
+    function matchesReceiptTaskReportForProcessing(procData, recordId, receiptBefore, taskBefore, taskAfter, reportBefore, reportAfter) {
+      return receiptBefore.status == 'Received' &&
+        receiptBefore.taskId == procData.taskId &&
+        receiptBefore.reportId == procData.reportId &&
+        receiptBefore.facilityId == procData.facilityId &&
+        ('receivedWeightKg' in receiptBefore) &&
+        receiptBefore.receivedWeightKg is number &&
+        receiptBefore.receivedWeightKg > 0 &&
+        procData.inputWeightKg == receiptBefore.receivedWeightKg &&
+        ((procData.recycledWeightKg + procData.compostedWeightKg + procData.disposedWeightKg) - receiptBefore.receivedWeightKg) <= 0.001 &&
+        ((procData.recycledWeightKg + procData.compostedWeightKg + procData.disposedWeightKg) - receiptBefore.receivedWeightKg) >= -0.001 &&
+        taskBefore.status == 'facility_received' &&
+        taskBefore.targetFacilityId == procData.facilityId &&
+        taskBefore.receiptId == procData.receiptId &&
+        taskBefore.reportId == procData.reportId &&
+        taskAfter.status == 'completed' &&
+        taskAfter.processingRecordId == recordId &&
+        taskAfter.completedAt == request.time &&
+        reportBefore.status == 'facility_received' &&
+        reportAfter.status == 'completed' &&
+        reportAfter.completedAt == request.time;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'assignedFacilityId', 'district', 'zone', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidShortString(data.displayName, 1, 120) &&
+        isValidShortString(data.email, 3, 254) &&
+        isValidRole(data.role) &&
+        isValidOptionalId(data, 'assignedFacilityId') &&
+        isValidOptionalString(data, 'district', 64) &&
+        isValidOptionalString(data, 'zone', 120) &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReportCategory(cat) {
+      return cat in ['organic_waste', 'plastic_waste', 'paper_cardboard', 'construction_waste', 'electronic_waste', 'mixed_waste', 'other'];
+    }
+
+    function isValidReportStatus(status) {
+      return status in ['submitted', 'under_review', 'verified', 'rejected', 'duplicate', 'collection_assigned', 'collected', 'facility_received', 'completed'];
+    }
+
+    function isValidReportPriority(priority) {
+      return priority in ['low', 'medium', 'high'];
+    }
+
+    function isValidTaskStatus(status) {
+      return status in ['collection_assigned', 'in_progress', 'collected', 'in_transit', 'facility_received', 'completed', 'cancelled'];
+    }
+
+    function isValidStatusTransition(prev, next) {
+      return (prev == 'submitted' && next == 'under_review') ||
+        (prev == 'under_review' && next in ['verified', 'rejected', 'duplicate']) ||
+        (prev == 'verified' && next == 'collection_assigned');
+    }
+
+    function isValidOptionalCoordinates(data) {
+      return (!('latitude' in data) && !('longitude' in data)) || (
+        ('latitude' in data) && ('longitude' in data) &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+      );
+    }
+
+    function isValidOptionalPickupCoordinates(data) {
+      return (!('pickupLatitude' in data) && !('pickupLongitude' in data)) || (
+        ('pickupLatitude' in data) && ('pickupLongitude' in data) &&
+        data.pickupLatitude is number && data.pickupLatitude >= -90 && data.pickupLatitude <= 90 &&
+        data.pickupLongitude is number && data.pickupLongitude >= -180 && data.pickupLongitude <= 180
+      );
+    }
+
+    function isValidKarachiDistrict(district) {
+      return district in ['South', 'East', 'Central', 'Korangi', 'Malir', 'West', 'Keamari'];
+    }
+
+    function isValidWasteReport(data) {
+      return data.keys().hasAll(['reporterUid', 'category', 'description', 'district', 'area', 'locationDescription', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'reporterUid', 'category', 'description', 'district', 'area', 'locationDescription',
+          'latitude', 'longitude', 'estimatedSize', 'status',
+          'priority', 'reviewNote', 'reviewedBy', 'reviewedAt',
+          'assignedTaskId', 'assignedCollectorUid', 'assignedAt',
+          'collectionStartedAt', 'collectedAt', 'facilityReceivedAt', 'completedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.reporterUid) &&
+        isValidReportCategory(data.category) &&
+        isValidShortString(data.description, 10, 2000) &&
+        isValidKarachiDistrict(data.district) &&
+        isValidShortString(data.area, 1, 120) &&
+        isValidShortString(data.locationDescription, 3, 240) &&
+        isValidOptionalCoordinates(data) &&
+        (!('estimatedSize' in data) || data.estimatedSize in ['small', 'medium', 'large', 'unknown']) &&
+        isValidReportStatus(data.status) &&
+        (!('priority' in data) || isValidReportPriority(data.priority)) &&
+        isValidOptionalString(data, 'reviewNote', 500) &&
+        isValidOptionalId(data, 'reviewedBy') &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        isValidOptionalId(data, 'assignedTaskId') &&
+        isValidOptionalId(data, 'assignedCollectorUid') &&
+        (!('assignedAt' in data) || data.assignedAt is timestamp) &&
+        (!('collectionStartedAt' in data) || data.collectionStartedAt is timestamp) &&
+        (!('collectedAt' in data) || data.collectedAt is timestamp) &&
+        (!('facilityReceivedAt' in data) || data.facilityReceivedAt is timestamp) &&
+        (!('completedAt' in data) || data.completedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCollectionTask(data) {
+      return data.keys().hasAll([
+        'id', 'reportId', 'assignedCollectorUid', 'assignedCollectorName', 'assignedBy',
+        'wasteCategory', 'description', 'district', 'area', 'locationDescription',
+        'priority', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'reportId', 'assignedCollectorUid', 'assignedCollectorName', 'assignedBy',
+          'wasteCategory', 'description', 'district', 'area', 'locationDescription',
+          'latitude', 'longitude', 'estimatedSize', 'priority', 'reviewNote',
+          'vehicleLabel', 'targetFacilityId', 'status',
+          'collectionStartedAt', 'collectedWeightKg', 'pickupNote', 'collectedAt',
+          'pickupLatitude', 'pickupLongitude', 'transitStartedAt',
+          'receivedWeightKg', 'receiptId', 'facilityReceivedAt',
+          'processingRecordId', 'completedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.reportId) &&
+        isValidId(data.assignedCollectorUid) &&
+        isValidShortString(data.assignedCollectorName, 1, 120) &&
+        isValidId(data.assignedBy) &&
+        isValidReportCategory(data.wasteCategory) &&
+        isValidShortString(data.description, 10, 2000) &&
+        isValidKarachiDistrict(data.district) &&
+        isValidShortString(data.area, 1, 120) &&
+        isValidShortString(data.locationDescription, 3, 240) &&
+        isValidOptionalCoordinates(data) &&
+        (!('estimatedSize' in data) || data.estimatedSize in ['small', 'medium', 'large', 'unknown']) &&
+        isValidReportPriority(data.priority) &&
+        isValidOptionalString(data, 'reviewNote', 500) &&
+        isValidOptionalString(data, 'vehicleLabel', 64) &&
+        isValidOptionalId(data, 'targetFacilityId') &&
+        isValidTaskStatus(data.status) &&
+        (!('collectionStartedAt' in data) || data.collectionStartedAt is timestamp) &&
+        isValidOptionalNumberRange(data, 'collectedWeightKg', 0, 500000) &&
+        isValidOptionalString(data, 'pickupNote', 500) &&
+        (!('collectedAt' in data) || data.collectedAt is timestamp) &&
+        isValidOptionalPickupCoordinates(data) &&
+        (!('transitStartedAt' in data) || data.transitStartedAt is timestamp) &&
+        isValidOptionalNumberRange(data, 'receivedWeightKg', 0, 500000) &&
+        isValidOptionalId(data, 'receiptId') &&
+        (!('facilityReceivedAt' in data) || data.facilityReceivedAt is timestamp) &&
+        isValidOptionalId(data, 'processingRecordId') &&
+        (!('completedAt' in data) || data.completedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacility(data) {
+      return data.keys().hasAll(['id', 'name', 'type', 'district', 'area', 'addressDescription', 'capacityKg', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'type', 'district', 'area', 'addressDescription', 'capacityKg', 'operatorUserId', 'operatorName', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidShortString(data.name, 2, 120) &&
+        data.type in ['Transfer Station', 'Sorting Center', 'Recycling Facility', 'Composting Plant', 'Engineered Disposal Site'] &&
+        isValidShortString(data.district, 1, 64) &&
+        isValidShortString(data.area, 1, 120) &&
+        isValidShortString(data.addressDescription, 3, 240) &&
+        isValidWeight(data.capacityKg, 1, 10000000) &&
+        isValidOptionalId(data, 'operatorUserId') &&
+        isValidOptionalString(data, 'operatorName', 120) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacilityReceipt(data) {
+      return data.keys().hasAll(['id', 'taskId', 'facilityId', 'facilityName', 'operatorId', 'category', 'collectedWeightKg', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'taskId', 'facilityId', 'facilityName', 'operatorId', 'category', 'collectedWeightKg', 'receivedWeightKg', 'receiptNote', 'status', 'receivedAt', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.taskId) &&
+        isValidId(data.facilityId) &&
+        isValidShortString(data.facilityName, 1, 120) &&
+        isValidId(data.operatorId) &&
+        isValidCategory(data.category) &&
+        isValidWeight(data.collectedWeightKg, 0, 500000) &&
+        isValidOptionalNumberRange(data, 'receivedWeightKg', 0, 500000) &&
+        isValidOptionalString(data, 'receiptNote', 500) &&
+        data.status in ['Pending', 'Received', 'Rejected'] &&
+        (!('receivedAt' in data) || data.receivedAt is timestamp) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStep7FacilityReceipt(data, receiptId) {
+      return data.keys().hasAll([
+          'id', 'taskId', 'reportId', 'facilityId', 'facilityName',
+          'operatorUid', 'category', 'collectedWeightKg', 'receivedWeightKg',
+          'weightDifferenceKg', 'status', 'receivedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'taskId', 'reportId', 'facilityId', 'facilityName',
+          'operatorUid', 'operatorId', 'operatorName', 'category',
+          'collectedWeightKg', 'receivedWeightKg', 'weightDifferenceKg',
+          'receiptNote', 'status', 'receivedAt', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == receiptId &&
+        isValidId(data.taskId) &&
+        receiptId == 'RCP_' + data.taskId &&
+        isValidId(data.reportId) &&
+        isValidId(data.facilityId) &&
+        isValidShortString(data.facilityName, 1, 120) &&
+        data.operatorUid == request.auth.uid &&
+        (!('operatorId' in data) || data.operatorId == request.auth.uid) &&
+        isValidOptionalString(data, 'operatorName', 120) &&
+        (!('createdBy' in data) || data.createdBy == request.auth.uid) &&
+        (isValidReportCategory(data.category) || isValidCategory(data.category)) &&
+        isValidWeight(data.collectedWeightKg, 0.01, 500000) &&
+        isValidWeight(data.receivedWeightKg, 0.01, 500000) &&
+        data.weightDifferenceKg is number &&
+        (data.weightDifferenceKg - (data.collectedWeightKg - data.receivedWeightKg)) <= 0.01 &&
+        (data.weightDifferenceKg - (data.collectedWeightKg - data.receivedWeightKg)) >= -0.01 &&
+        isValidOptionalString(data, 'receiptNote', 500) &&
+        data.status == 'Received' &&
+        data.receivedAt == request.time &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidProcessingRecord(data) {
+      return data.keys().hasAll(['id', 'facilityId', 'facilityName', 'operatorId', 'processType', 'category', 'inputWeightKg', 'processedWeightKg', 'recycledWeightKg', 'compostedWeightKg', 'disposedWeightKg', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'receiptId', 'facilityId', 'facilityName', 'operatorId', 'processType', 'category', 'inputWeightKg', 'processedWeightKg', 'recycledWeightKg', 'compostedWeightKg', 'disposedWeightKg', 'notes', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidOptionalId(data, 'receiptId') &&
+        isValidId(data.facilityId) &&
+        isValidShortString(data.facilityName, 1, 120) &&
+        isValidId(data.operatorId) &&
+        data.processType in ['Sorting', 'Recycling', 'Composting', 'Final Disposal'] &&
+        isValidCategory(data.category) &&
+        isValidWeight(data.inputWeightKg, 1, 500000) &&
+        isValidWeight(data.processedWeightKg, 0, 500000) &&
+        isValidWeight(data.recycledWeightKg, 0, 500000) &&
+        isValidWeight(data.compostedWeightKg, 0, 500000) &&
+        isValidWeight(data.disposedWeightKg, 0, 500000) &&
+        data.processedWeightKg == (data.recycledWeightKg + data.compostedWeightKg + data.disposedWeightKg) &&
+        data.processedWeightKg <= data.inputWeightKg &&
+        isValidOptionalString(data, 'notes', 500) &&
+        data.status in ['In Progress', 'Processed', 'Rejected'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStep8ProcessingRecord(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'receiptId', 'taskId', 'reportId', 'facilityId', 'facilityName',
+          'operatorUid', 'operatorId', 'processType', 'category',
+          'inputWeightKg', 'processedWeightKg',
+          'recycledWeightKg', 'compostedWeightKg', 'disposedWeightKg',
+          'status', 'completedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'receiptId', 'taskId', 'reportId', 'facilityId', 'facilityName',
+          'operatorUid', 'operatorId', 'processType', 'category',
+          'inputWeightKg', 'processedWeightKg',
+          'recycledWeightKg', 'compostedWeightKg', 'disposedWeightKg',
+          'processingNotes', 'notes', 'status', 'completedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == recordId &&
+        isValidId(data.receiptId) &&
+        recordId == 'PRC_' + data.receiptId &&
+        isValidId(data.taskId) &&
+        isValidId(data.reportId) &&
+        isValidId(data.facilityId) &&
+        isValidShortString(data.facilityName, 1, 120) &&
+        data.operatorUid == request.auth.uid &&
+        data.operatorId == request.auth.uid &&
+        data.processType in ['Sorting', 'Recycling', 'Composting', 'Final Disposal'] &&
+        (isValidReportCategory(data.category) || isValidCategory(data.category)) &&
+        isValidWeight(data.inputWeightKg, 0.01, 500000) &&
+        isValidWeight(data.processedWeightKg, 0.01, 500000) &&
+        isValidWeight(data.recycledWeightKg, 0, 500000) &&
+        isValidWeight(data.compostedWeightKg, 0, 500000) &&
+        isValidWeight(data.disposedWeightKg, 0, 500000) &&
+        (data.processedWeightKg - (data.recycledWeightKg + data.compostedWeightKg + data.disposedWeightKg)) <= 0.001 &&
+        (data.processedWeightKg - (data.recycledWeightKg + data.compostedWeightKg + data.disposedWeightKg)) >= -0.001 &&
+        isValidOptionalString(data, 'processingNotes', 500) &&
+        isValidOptionalString(data, 'notes', 500) &&
+        data.status == 'Processed' &&
+        data.completedAt == request.time &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorRole', 'action', 'targetCollection', 'targetId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'actorRole', 'action', 'targetCollection', 'targetId', 'targetUid', 'summary', 'metadata', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.actorUid) &&
+        isValidOptionalString(data, 'actorEmail', 254) &&
+        isValidRole(data.actorRole) &&
+        isValidShortString(data.action, 2, 100) &&
+        data.targetCollection in ['users', 'roleRequests', 'wasteReports', 'collectionTasks', 'facilities', 'facilityReceipts', 'processingRecords'] &&
+        isValidId(data.targetId) &&
+        isValidOptionalId(data, 'targetUid') &&
+        isValidShortString(data.summary, 2, 300) &&
+        isValidOptionalString(data, 'metadata', 500) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidApplicantDetails(details) {
+      return details is map &&
+        details.keys().hasAll(['fullName', 'email', 'phone', 'district', 'organization', 'experience']) &&
+        details.keys().hasOnly(['fullName', 'email', 'phone', 'district', 'organization', 'experience', 'preferredFacilityId', 'notes']) &&
+        isValidShortString(details.fullName, 2, 120) &&
+        isValidShortString(details.email, 3, 254) &&
+        isValidShortString(details.phone, 7, 32) &&
+        isValidShortString(details.district, 1, 64) &&
+        isValidShortString(details.organization, 2, 120) &&
+        isValidShortString(details.experience, 10, 1000) &&
+        isValidOptionalId(details, 'preferredFacilityId') &&
+        isValidOptionalString(details, 'notes', 500);
+    }
+
+    function isValidRoleRequest(data) {
+      return data.keys().hasAll(['id', 'applicantUid', 'requestedRole', 'applicantDetails', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'applicantUid', 'requestedRole', 'applicantDetails', 'status', 'reviewNote', 'assignedFacilityId', 'createdAt', 'reviewedAt', 'reviewedBy']) &&
+        isValidId(data.id) &&
+        isValidId(data.applicantUid) &&
+        data.requestedRole in ['collector', 'facility_operator'] &&
+        isValidApplicantDetails(data.applicantDetails) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isValidOptionalString(data, 'reviewNote', 500) &&
+        isValidOptionalId(data, 'assignedFacilityId') &&
+        data.createdAt is timestamp &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        isValidOptionalId(data, 'reviewedBy');
+    }
+
+    // ---------- Manual Admin Registry (Console-only writes) ----------
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list, create, update, delete: if false;
+    }
+
+    // ---------- Users (PII-Isolated) ----------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      // Self-registration strictly locked to public_user role
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().role == 'public_user' &&
+        incoming().isActive == true &&
+        !('assignedFacilityId' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isActiveUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            (request.auth.uid != userId || incoming().isActive == true)
+          ) ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().isActive == existing().isActive &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'district', 'zone', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------- Role Access Requests (Collector & Facility Operator only) ----------
+    match /roleRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        isAdmin() ||
+        (isActiveUser() && existing().applicantUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (isActiveUser() && existing().applicantUid == request.auth.uid)
+      );
+
+      // Verified active non-admin users may submit pending requests for collector or facility_operator only
+      allow create: if isVerified() &&
+        isActiveUser() &&
+        isValidId(requestId) &&
+        isValidRoleRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().applicantUid == request.auth.uid &&
+        incoming().requestedRole in ['collector', 'facility_operator'] &&
+        incoming().applicantDetails.email == request.auth.token.email &&
+        incoming().status == 'pending' &&
+        !isAdmin() &&
+        userRole() != incoming().requestedRole &&
+        !('reviewNote' in incoming()) &&
+        !('assignedFacilityId' in incoming()) &&
+        !('reviewedAt' in incoming()) &&
+        !('reviewedBy' in incoming()) &&
+        incoming().createdAt == request.time;
+
+      // Only verified admins can approve or reject pending requests
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        isValidRoleRequest(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().id == existing().id &&
+        incoming().applicantUid == existing().applicantUid &&
+        incoming().requestedRole == existing().requestedRole &&
+        incoming().applicantDetails == existing().applicantDetails &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().reviewedBy == request.auth.uid &&
+        incoming().reviewedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'assignedFacilityId']);
+
+      allow delete: if false;
+    }
+
+    // ---------- Waste Reports (Step 4 Intake + Step 5 Admin Review & Assignment) ----------
+    match /wasteReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (
+        isAdmin() ||
+        (isActiveUser() && existing().reporterUid == request.auth.uid) ||
+        (isCollector() &&
+          ('assignedCollectorUid' in existing()) &&
+          existing().assignedCollectorUid == request.auth.uid &&
+          ('assignedTaskId' in existing()) &&
+          existing().assignedTaskId == 'TSK_' + reportId) ||
+        (isFacilityOperator() &&
+          existing().status in ['collected', 'facility_received', 'completed'] &&
+          ('assignedTaskId' in existing()) &&
+          existing().assignedTaskId == 'TSK_' + reportId &&
+          exists(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)) &&
+          canOperatorReadReportTask(get(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data))
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (isActiveUser() && existing().reporterUid == request.auth.uid)
+      );
+
+      // Only verified, active public users may create their own report with initial status 'submitted'
+      // Administrative triage/assignment fields are forbidden on create.
+      allow create: if isVerified() &&
+        isActiveUser() &&
+        userRole() == 'public_user' &&
+        isValidId(reportId) &&
+        isValidWasteReport(incoming()) &&
+        incoming().keys().hasOnly(['reporterUid', 'category', 'description', 'district', 'area', 'locationDescription', 'latitude', 'longitude', 'estimatedSize', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().status == 'submitted' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Verified active admins, assigned collectors, and authorized facility operators follow strict stage transitions.
+      allow update: if isValidId(reportId) && incoming().updatedAt == request.time && (
+        // Admin triage, review, or atomic assignment (open pre-collection reports only)
+        (
+          existing().status in ['submitted', 'under_review', 'verified'] &&
+          isAdmin() &&
+          incoming().reviewedBy == request.auth.uid &&
+          incoming().reviewedAt == request.time && (
+            // A) Triage update (priority/reviewNote only, status unchanged)
+            (
+              (!('priority' in incoming()) || isValidReportPriority(incoming().priority)) &&
+              isValidOptionalString(incoming(), 'reviewNote', 500) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['priority', 'reviewNote', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+            ) ||
+            // B) Review transition: submitted -> under_review, under_review -> verified | rejected | duplicate
+            (
+              isValidStatusTransition(existing().status, incoming().status) &&
+              incoming().status != 'collection_assigned' &&
+              (!('priority' in incoming()) || isValidReportPriority(incoming().priority)) &&
+              isValidOptionalString(incoming(), 'reviewNote', 500) &&
+              !('assignedTaskId' in incoming()) &&
+              !('assignedCollectorUid' in incoming()) &&
+              !('assignedAt' in incoming()) &&
+              (
+                !(incoming().status in ['rejected', 'duplicate']) ||
+                ('reviewNote' in incoming() && incoming().reviewNote is string && incoming().reviewNote.size() >= 3 && incoming().reviewNote.size() <= 500)
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'reviewNote', 'reviewedBy', 'reviewedAt', 'updatedAt'])
+            ) ||
+            // C) Atomic assignment transition: verified -> collection_assigned paired with TSK_<reportId>
+            (
+              existing().status == 'verified' &&
+              !('assignedTaskId' in existing()) &&
+              incoming().status == 'collection_assigned' &&
+              isValidOptionalString(incoming(), 'reviewNote', 500) &&
+              incoming().assignedTaskId == 'TSK_' + reportId &&
+              isValidId(incoming().assignedCollectorUid) &&
+              incoming().assignedAt == request.time &&
+              ('priority' in incoming()) &&
+              isValidReportPriority(incoming().priority) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'reviewNote', 'reviewedBy', 'reviewedAt', 'assignedTaskId', 'assignedCollectorUid', 'assignedAt', 'updatedAt']) &&
+              getAfter(/databases/$(database)/documents/collectionTasks/$(incoming().assignedTaskId)).data.reportId == reportId &&
+              getAfter(/databases/$(database)/documents/collectionTasks/$(incoming().assignedTaskId)).data.assignedCollectorUid == incoming().assignedCollectorUid
+            )
+          )
+        ) ||
+        // D & E) Assigned verified active collectors: start collection or confirm pickup
+        (
+          existing().status == 'collection_assigned' &&
+          ('assignedCollectorUid' in existing()) &&
+          existing().assignedCollectorUid == request.auth.uid &&
+          ('assignedTaskId' in existing()) &&
+          existing().assignedTaskId == 'TSK_' + reportId &&
+          isCollector() && (
+            (
+              !('collectionStartedAt' in existing()) &&
+              incoming().collectionStartedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['collectionStartedAt', 'updatedAt']) &&
+              get(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data.status == 'collection_assigned' &&
+              getAfter(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data.status == 'in_progress'
+            ) || (
+              incoming().status == 'collected' &&
+              !('collectedAt' in existing()) &&
+              incoming().collectedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'collectedAt', 'updatedAt']) &&
+              get(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data.status == 'in_progress' &&
+              getAfter(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data.status == 'collected'
+            )
+          )
+        ) ||
+        // Step 7) Authorized facility operator: collected -> facility_received
+        (
+          existing().status == 'collected' &&
+          incoming().status == 'facility_received' &&
+          ('assignedTaskId' in existing()) &&
+          existing().assignedTaskId == 'TSK_' + reportId &&
+          !('facilityReceivedAt' in existing()) &&
+          incoming().facilityReceivedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'facilityReceivedAt', 'updatedAt']) &&
+          isFacilityOperator() &&
+          exists(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)) &&
+          canOperatorReceiveReport(
+            reportId,
+            get(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data,
+            getAfter(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data,
+            getAfter(/databases/$(database)/documents/facilityReceipts/$('RCP_' + existing().assignedTaskId)).data
+          )
+        ) ||
+        // Step 8) Authorized facility operator: facility_received -> completed
+        (
+          existing().status == 'facility_received' &&
+          incoming().status == 'completed' &&
+          ('assignedTaskId' in existing()) &&
+          existing().assignedTaskId == 'TSK_' + reportId &&
+          !('completedAt' in existing()) &&
+          incoming().completedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt']) &&
+          isFacilityOperator() &&
+          exists(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)) &&
+          canOperatorCompleteReport(
+            reportId,
+            get(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data,
+            getAfter(/databases/$(database)/documents/collectionTasks/$(existing().assignedTaskId)).data,
+            getAfter(/databases/$(database)/documents/processingRecords/$('PRC_RCP_' + existing().assignedTaskId)).data
+          )
+        )
+      );
+
+      // Waste reports cannot be deleted from client SDKs
+      allow delete: if false;
+    }
+
+    // ---------- Collection Tasks (Step 5 Admin Dispatch + Step 6 Collector + Step 7 Facility Operator) ----------
+    match /collectionTasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && (
+        isAdmin() ||
+        (isCollector() && existing().assignedCollectorUid == request.auth.uid) ||
+        (isFacilityOperator() &&
+          existing().status in ['in_transit', 'facility_received', 'completed'] &&
+          ('targetFacilityId' in existing()) &&
+          isAuthorizedFacilityOperatorFor(existing().targetFacilityId))
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (isCollector() && existing().assignedCollectorUid == request.auth.uid) ||
+        (isFacilityOperator() &&
+          existing().status in ['in_transit', 'facility_received', 'completed'] &&
+          ('targetFacilityId' in existing()) &&
+          isAuthorizedFacilityOperatorFor(existing().targetFacilityId))
+      );
+
+      // Only verified, active admins may create a deterministic task (TSK_<reportId>) atomically
+      // for a verified, unassigned report and an active collector user.
+      // Step 6 pickup/transit fields and any facility/completion fields are strictly forbidden on create.
+      allow create: if isAdmin() &&
+        isValidId(taskId) &&
+        isValidCollectionTask(incoming()) &&
+        incoming().keys().hasOnly([
+          'id', 'reportId', 'assignedCollectorUid', 'assignedCollectorName', 'assignedBy',
+          'wasteCategory', 'description', 'district', 'area', 'locationDescription',
+          'latitude', 'longitude', 'estimatedSize', 'priority', 'reviewNote',
+          'vehicleLabel', 'targetFacilityId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().id == taskId &&
+        taskId == 'TSK_' + incoming().reportId &&
+        incoming().assignedBy == request.auth.uid &&
+        incoming().status == 'collection_assigned' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/wasteReports/$(incoming().reportId)) &&
+        get(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data.status == 'verified' &&
+        !('assignedTaskId' in get(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data) &&
+        getAfter(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data.status == 'collection_assigned' &&
+        getAfter(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data.assignedTaskId == taskId &&
+        getAfter(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data.assignedCollectorUid == incoming().assignedCollectorUid &&
+        exists(/databases/$(database)/documents/users/$(incoming().assignedCollectorUid)) &&
+        get(/databases/$(database)/documents/users/$(incoming().assignedCollectorUid)).data.role == 'collector' &&
+        get(/databases/$(database)/documents/users/$(incoming().assignedCollectorUid)).data.isActive == true;
+
+      // Unified update rule for Admin dispatch metadata, Collector Step 6, and Facility Operator Step 7 & 8.
+      allow update: if isValidId(taskId) && incoming().updatedAt == request.time && (
+        // Admin dispatch metadata adjustment (without changing status)
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['priority', 'reviewNote', 'vehicleLabel', 'targetFacilityId', 'updatedAt']) &&
+          isAdmin() &&
+          isValidReportPriority(incoming().priority) &&
+          isValidOptionalString(incoming(), 'reviewNote', 500) &&
+          isValidOptionalString(incoming(), 'vehicleLabel', 64) &&
+          isValidOptionalId(incoming(), 'targetFacilityId')
+        ) ||
+        // Collector Step 6 transitions: collection_assigned -> in_progress -> collected -> in_transit
+        (
+          existing().status in ['collection_assigned', 'in_progress', 'collected'] &&
+          existing().assignedCollectorUid == request.auth.uid &&
+          isCollector() && (
+            (
+              existing().status == 'collection_assigned' &&
+              incoming().status == 'in_progress' &&
+              !('collectionStartedAt' in existing()) &&
+              incoming().collectionStartedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'collectionStartedAt', 'updatedAt']) &&
+              get(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data.status == 'collection_assigned' &&
+              getAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data.collectionStartedAt == request.time
+            ) || (
+              existing().status == 'in_progress' &&
+              incoming().status == 'collected' &&
+              !('collectedAt' in existing()) &&
+              incoming().collectedAt == request.time &&
+              ('collectedWeightKg' in incoming()) &&
+              incoming().collectedWeightKg is number &&
+              incoming().collectedWeightKg > 0 &&
+              incoming().collectedWeightKg <= 500000 &&
+              isValidOptionalString(incoming(), 'pickupNote', 500) &&
+              isValidOptionalString(incoming(), 'vehicleLabel', 64) &&
+              isValidOptionalPickupCoordinates(incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'collectedWeightKg', 'collectedAt', 'pickupNote', 'vehicleLabel', 'pickupLatitude', 'pickupLongitude', 'updatedAt']) &&
+              get(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data.status == 'collection_assigned' &&
+              getAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data.status == 'collected' &&
+              getAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data.collectedAt == request.time
+            ) || (
+              existing().status == 'collected' &&
+              incoming().status == 'in_transit' &&
+              !('transitStartedAt' in existing()) &&
+              incoming().transitStartedAt == request.time &&
+              isValidOptionalString(incoming(), 'vehicleLabel', 64) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'transitStartedAt', 'vehicleLabel', 'updatedAt'])
+            )
+          )
+        ) ||
+        // Step 7: Facility operator delivery confirmation (in_transit -> facility_received)
+        (
+          existing().status == 'in_transit' &&
+          incoming().status == 'facility_received' &&
+          ('targetFacilityId' in existing()) &&
+          !('receiptId' in existing()) &&
+          !('facilityReceivedAt' in existing()) &&
+          incoming().receiptId == 'RCP_' + taskId &&
+          incoming().facilityReceivedAt == request.time &&
+          ('receivedWeightKg' in incoming()) &&
+          incoming().receivedWeightKg is number &&
+          incoming().receivedWeightKg > 0 &&
+          incoming().receivedWeightKg <= 500000 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedWeightKg', 'receiptId', 'facilityReceivedAt', 'updatedAt']) &&
+          isFacilityOperator() &&
+          isAuthorizedFacilityOperatorFor(existing().targetFacilityId) &&
+          !exists(/databases/$(database)/documents/facilityReceipts/$(incoming().receiptId)) &&
+          existsAfter(/databases/$(database)/documents/facilityReceipts/$(incoming().receiptId)) &&
+          existsAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)) &&
+          canOperatorReceiveTask(
+            taskId,
+            getAfter(/databases/$(database)/documents/facilityReceipts/$(incoming().receiptId)).data,
+            getAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data
+          )
+        ) ||
+        // Step 8: Facility operator processing completion (facility_received -> completed)
+        (
+          existing().status == 'facility_received' &&
+          incoming().status == 'completed' &&
+          ('targetFacilityId' in existing()) &&
+          ('receiptId' in existing()) &&
+          existing().receiptId == 'RCP_' + taskId &&
+          !('processingRecordId' in existing()) &&
+          !('completedAt' in existing()) &&
+          incoming().processingRecordId == 'PRC_' + existing().receiptId &&
+          incoming().completedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'processingRecordId', 'completedAt', 'updatedAt']) &&
+          isFacilityOperator() &&
+          isAuthorizedFacilityOperatorFor(existing().targetFacilityId) &&
+          !exists(/databases/$(database)/documents/processingRecords/$(incoming().processingRecordId)) &&
+          existsAfter(/databases/$(database)/documents/processingRecords/$(incoming().processingRecordId)) &&
+          existsAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)) &&
+          canOperatorCompleteTask(
+            taskId,
+            existing().receiptId,
+            getAfter(/databases/$(database)/documents/processingRecords/$(incoming().processingRecordId)).data,
+            getAfter(/databases/$(database)/documents/wasteReports/$(existing().reportId)).data
+          )
+        )
+      );
+
+      // Preserve linked task history; do not delete collection tasks from client SDKs
+      allow delete: if false;
+    }
+
+    // ---------- Facilities ----------
+    match /facilities/{facilityId} {
+      allow get: if isSignedIn() && isValidId(facilityId) && (
+        isAdmin() || (
+          isActiveUser() && (
+            (('operatorUserId' in existing()) && existing().operatorUserId == request.auth.uid) ||
+            (userRole() == 'facility_operator' &&
+              hasUserDoc() &&
+              ('assignedFacilityId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.assignedFacilityId == facilityId)
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || (
+          isActiveUser() && (
+            (('operatorUserId' in existing()) && existing().operatorUserId == request.auth.uid) ||
+            (userRole() == 'facility_operator' &&
+              hasUserDoc() &&
+              ('assignedFacilityId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) &&
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.assignedFacilityId == existing().id)
+          )
+        )
+      );
+
+      allow create: if isAdmin() &&
+        isValidId(facilityId) &&
+        isValidFacility(incoming()) &&
+        incoming().id == facilityId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(facilityId) &&
+        isValidFacility(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(facilityId);
+    }
+
+    // ---------- Facility Receipts (Step 7 Immutable Delivery Confirmations) ----------
+    match /facilityReceipts/{receiptId} {
+      allow get: if isSignedIn() && isValidId(receiptId) && (
+        isAdmin() || (
+          isFacilityOperator() && (
+            resource == null ||
+            (('operatorUid' in existing()) && existing().operatorUid == request.auth.uid) ||
+            (('operatorId' in existing()) && existing().operatorId == request.auth.uid) ||
+            isAuthorizedFacilityOperatorFor(existing().facilityId)
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || (
+          isFacilityOperator() && (
+            (('operatorUid' in existing()) && existing().operatorUid == request.auth.uid) ||
+            (('operatorId' in existing()) && existing().operatorId == request.auth.uid) ||
+            isAuthorizedFacilityOperatorFor(existing().facilityId)
+          )
+        )
+      );
+
+      allow create: if isValidId(receiptId) &&
+        isFacilityOperator() &&
+        isValidStep7FacilityReceipt(incoming(), receiptId) &&
+        !exists(/databases/$(database)/documents/facilityReceipts/$(receiptId)) &&
+        isAuthorizedFacilityOperatorFor(incoming().facilityId) &&
+        exists(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)) &&
+        matchesTaskAndReportForReceipt(
+          incoming(),
+          receiptId,
+          get(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)).data,
+          getAfter(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)).data,
+          get(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data,
+          getAfter(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data
+        );
+
+      allow create: if isValidId(receiptId) &&
+        isAdmin() &&
+        !receiptId.matches('^RCP_TSK_.*') &&
+        isValidFacilityReceipt(incoming()) &&
+        incoming().id == receiptId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)) &&
+        exists(/databases/$(database)/documents/facilities/$(incoming().facilityId));
+
+      // Finalized receipts ('Received' or 'Rejected') cannot be modified or deleted by any client actor
+      allow update: if isVerified() &&
+        isActiveUser() &&
+        isValidId(receiptId) &&
+        existing().status == 'Pending' &&
+        isValidFacilityReceipt(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().taskId == existing().taskId &&
+        incoming().facilityId == existing().facilityId &&
+        incoming().operatorId == existing().operatorId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdminRole() ||
+          (
+            userRole() == 'facility_operator' &&
+            existing().operatorId == request.auth.uid &&
+            incoming().status in ['Received', 'Rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedWeightKg', 'receiptNote', 'receivedAt', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(receiptId) && existing().status == 'Pending';
+    }
+
+    // ---------- Processing Records (Step 8 Immutable Processing Outputs) ----------
+    match /processingRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        isAdmin() || (
+          isFacilityOperator() && (
+            resource == null ||
+            (('operatorUid' in existing()) && existing().operatorUid == request.auth.uid) ||
+            (('operatorId' in existing()) && existing().operatorId == request.auth.uid) ||
+            isAuthorizedFacilityOperatorFor(existing().facilityId)
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || (
+          isFacilityOperator() && (
+            (('operatorUid' in existing()) && existing().operatorUid == request.auth.uid) ||
+            (('operatorId' in existing()) && existing().operatorId == request.auth.uid) ||
+            isAuthorizedFacilityOperatorFor(existing().facilityId)
+          )
+        )
+      );
+
+      // Step 8 atomic facility operator processing creation (one immutable record per facility receipt)
+      allow create: if recordId.matches('^PRC_RCP_.*') &&
+        isValidId(recordId) &&
+        isFacilityOperator() &&
+        isValidStep8ProcessingRecord(incoming(), recordId) &&
+        !exists(/databases/$(database)/documents/processingRecords/$(recordId)) &&
+        isAuthorizedFacilityOperatorFor(incoming().facilityId) &&
+        exists(/databases/$(database)/documents/facilityReceipts/$(incoming().receiptId)) &&
+        exists(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)) &&
+        exists(/databases/$(database)/documents/wasteReports/$(incoming().reportId)) &&
+        matchesReceiptTaskReportForProcessing(
+          incoming(),
+          recordId,
+          get(/databases/$(database)/documents/facilityReceipts/$(incoming().receiptId)).data,
+          get(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)).data,
+          getAfter(/databases/$(database)/documents/collectionTasks/$(incoming().taskId)).data,
+          get(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data,
+          getAfter(/databases/$(database)/documents/wasteReports/$(incoming().reportId)).data
+        );
+
+      // Preserve legacy admin non-Step-8 manual record logging
+      allow create: if !recordId.matches('^PRC_RCP_.*') &&
+        isValidId(recordId) &&
+        isAdmin() &&
+        isValidProcessingRecord(incoming()) &&
+        incoming().id == recordId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/facilities/$(incoming().facilityId));
+
+      // Completed / Step 8 processing records are strictly immutable
+      allow update: if isVerified() &&
+        isActiveUser() &&
+        isValidId(recordId) &&
+        !recordId.matches('^PRC_RCP_.*') &&
+        existing().status == 'In Progress' &&
+        isValidProcessingRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().facilityId == existing().facilityId &&
+        incoming().operatorId == existing().operatorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isFacilityOperator() &&
+            existing().operatorId == request.auth.uid &&
+            incoming().status in ['In Progress', 'Processed', 'Rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['processedWeightKg', 'recycledWeightKg', 'compostedWeightKg', 'disposedWeightKg', 'notes', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() &&
+        isValidId(recordId) &&
+        !recordId.matches('^PRC_RCP_.*') &&
+        existing().status == 'In Progress';
+    }
+
+    // ---------- Activity Logs (Append-only, Admin readable) ----------
+    match /activityLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      allow create: if isVerified() &&
+        isActiveUser() &&
+        isValidId(logId) &&
+        isValidActivityLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().actorUid == request.auth.uid &&
+        (!('actorEmail' in incoming()) || incoming().actorEmail == request.auth.token.email) &&
+        incoming().actorRole == effectiveRole() &&
+        incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

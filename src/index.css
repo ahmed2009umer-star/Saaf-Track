@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+@theme {
+  /* Official SaafTrack Brand Palette */
+  --color-deep-tech: #101d24;
+  --color-deep-tech-elevated: #172831;
+  --color-deep-tech-border: #233640;
+  --color-neon-lime: #a6f56b;
+  --color-neon-lime-hover: #96e55b;
+  --color-electric-teal: #39d5cb;
+  --color-electric-teal-dark: #158b84;
+  --color-golden-accent: #f0b85b;
+  --color-golden-dark: #9a6510;
+  --color-ice-white: #eaf0f0;
+  --color-main-bg: #f4f7f6;
+  --color-card-bg: #ffffff;
+  --color-main-text: #17242b;
+  --color-secondary-text: #68777d;
+  --color-border-subtle: #dde6e5;
+  --color-error-red: #d9534f;
+
+  /* Typography */
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --st-deep-tech: #101d24;
+  --st-neon-lime: #a6f56b;
+  --st-electric-teal: #39d5cb;
+  --st-golden-accent: #f0b85b;
+  --st-ice-white: #eaf0f0;
+  --st-main-bg: #f4f7f6;
+  --st-card-bg: #ffffff;
+  --st-main-text: #17242b;
+  --st-secondary-text: #68777d;
+  --st-border: #dde6e5;
+  --st-error: #d9534f;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--st-main-bg);
+  color: var(--st-main-text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars suited to Eco Circuit aesthetic */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c7d4d2;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a5b7b4;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: #233640;
+}
+
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: #334c59;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
